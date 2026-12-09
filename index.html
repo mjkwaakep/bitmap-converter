@@ -69,6 +69,8 @@ button:disabled{opacity:.4;cursor:default}
     </select>
   </label>
   <label class="row" data-for="threshold fs atkinson bayer"><span>임계값</span><input id="threshold" type="range" min="0" max="255" value="128"><input type="number" data-link="threshold"></label>
+  <label class="row" data-for="threshold fs atkinson bayer"><span>점 크기</span><input id="dot" type="range" min="1" max="20" value="1"><input type="number" data-link="dot"></label>
+  <div class="hint" data-for="threshold fs atkinson bayer">점 하나를 몇 픽셀(출력 기준) 정사각형으로 할지예요. 키우면 점이 굵어지고 SVG 용량도 줄어요.</div>
   <label class="row" data-for="bayer"><span>패턴 크기</span>
     <select id="bayerN"><option value="2">2×2</option><option value="4">4×4</option><option value="8" selected>8×8</option></select>
   </label>
@@ -123,7 +125,7 @@ button:disabled{opacity:.4;cursor:default}
 <script>
 const $=id=>document.getElementById(id);
 const CMYK_IDS=['inkC','inkM','inkY','inkK','paperC','paperM','paperY','paperK'];
-const IDS=['method','threshold','bayerN','cell','angle','bright','contrast','invert','scale','dpi','colorMode','ink','paper',...CMYK_IDS,'transparent','format'];
+const IDS=['method','threshold','dot','bayerN','cell','angle','bright','contrast','invert','scale','dpi','colorMode','ink','paper',...CMYK_IDS,'transparent','format'];
 const DEF={}; IDS.forEach(id=>{const e=$(id); DEF[id]=e.type==='checkbox'?e.checked:e.value;});
 const KEY='bitmap-converter-settings';
 const PREV=360; // preview max side
@@ -131,7 +133,7 @@ let items=[]; // {name, path, bmp, w, h, thumb, card}
 
 /* ---------- settings ---------- */
 function S(){
-  return {method:$('method').value,threshold:+$('threshold').value,bayerN:+$('bayerN').value,cell:+$('cell').value,angle:+$('angle').value,
+  return {method:$('method').value,threshold:+$('threshold').value,dot:Math.max(1,+$('dot').value||1),bayerN:+$('bayerN').value,cell:+$('cell').value,angle:+$('angle').value,
     bright:+$('bright').value,contrast:+$('contrast').value,invert:$('invert').checked,scale:+$('scale').value/100,dpi:Math.max(1,+$('dpi').value||300),
     ink:hex($('ink').value),paper:hex($('paper').value),transparent:$('transparent').checked,format:$('format').value};
 }
@@ -214,7 +216,7 @@ function buildGrid(){
     const c=document.createElement('canvas');c.width=Math.max(1,Math.round(it.w*k));c.height=Math.max(1,Math.round(it.h*k));
     c.getContext('2d').drawImage(it.bmp,0,0,c.width,c.height);
     it.thumb=c.getContext('2d').getImageData(0,0,c.width,c.height);
-    it.thumbK=k;
+    it.thumbK=k;it.thumbC=c;
     const card=document.createElement('div');card.className='card';
     const out=document.createElement('canvas');out.width=c.width;out.height=c.height;
     card.append(out);const nm=document.createElement('div');nm.className='nm';nm.textContent=it.path;card.append(nm);
@@ -282,11 +284,31 @@ function paint(ctx,bits,w,h,s){
 }
 // size of the real output
 function outSize(it,s){return [Math.max(1,Math.round(it.w*s.scale)),Math.max(1,Math.round(it.h*s.scale))];}
+// convert `src` drawn at w×h; with dot>1 (dither methods) it is converted at 1/dot size and each result pixel
+// becomes a dot×dot square. dot may be fractional in previews.
+const DOT_METHODS=['threshold','fs','atkinson','bayer'];
+function bitsAt(src,w,h,s,dot,pixScale){
+  if(dot<=1||!DOT_METHODS.includes(s.method)){
+    const c=new OffscreenCanvas(w,h),x=c.getContext('2d');
+    x.imageSmoothingQuality='high';x.drawImage(src,0,0,w,h);
+    return toBits(x.getImageData(0,0,w,h),w,h,s,pixScale);
+  }
+  const sw=Math.max(1,Math.ceil(w/dot)),sh=Math.max(1,Math.ceil(h/dot));
+  const c=new OffscreenCanvas(sw,sh),x=c.getContext('2d');
+  x.imageSmoothingQuality='high';x.drawImage(src,0,0,sw,sh);
+  const small=toBits(x.getImageData(0,0,sw,sh),sw,sh,s,pixScale*dot),out=new Uint8Array(w*h);
+  const col=new Int32Array(w);for(let xx=0;xx<w;xx++)col[xx]=Math.min(sw-1,Math.floor(xx/dot));
+  for(let y=0;y<h;y++){const r=Math.min(sh-1,Math.floor(y/dot))*sw,o=y*w;for(let xx=0;xx<w;xx++)out[o+xx]=small[r+col[xx]];}
+  return out;
+}
 function fullBits(it,s){
   const [w,h]=outSize(it,s);
-  const c=new OffscreenCanvas(w,h),x=c.getContext('2d');
-  x.imageSmoothingQuality='high';x.drawImage(it.bmp,0,0,w,h);
-  return {w,h,bits:toBits(x.getImageData(0,0,w,h),w,h,s,1)};
+  return {w,h,bits:bitsAt(it.bmp,w,h,s,s.dot,1)};
+}
+// preview: one preview pixel = 1/(thumbK*scale) output pixels, so the dot shrinks by the same factor
+function previewBits(it,s){
+  const t=it.thumb,k=it.thumbK*s.scale,d=s.dot*k;
+  return d>1?bitsAt(it.thumbC,t.width,t.height,s,d,k):toBits(t,t.width,t.height,s,k);
 }
 
 /* ---------- preview ---------- */
@@ -298,7 +320,7 @@ async function renderAll(){
     if(my!==gen)return;
     const it=items[i],t=it.thumb;
     // preview pixel = 1/(thumbK*scale) output pixels → halftone cell scales so it looks like the real result
-    const bits=toBits(t,t.width,t.height,s,it.thumbK*s.scale);
+    const bits=previewBits(it,s);
     paint(it.card.getContext('2d'),bits,t.width,t.height,s);
     if(i%6===5)await new Promise(r=>setTimeout(r));
   }
@@ -396,7 +418,7 @@ async function estimate(my){
   // 1) quick guess from the previews, scaled up to the real pixel count
   for(let i=0;i<n;i++){
     const it=items[i],t=it.thumb,[W,H]=outSize(it,s);
-    const sz=await encodedSize({w:t.width,h:t.height,bits:toBits(t,t.width,t.height,s,it.thumbK*s.scale)},s);
+    const sz=await encodedSize({w:t.width,h:t.height,bits:previewBits(it,s)},s);
     const k=(W*H)/(t.width*t.height);
     // SVG of threshold/halftone shapes grows with outline length (≈ linear); dithers and PNG grow with area
     quick[i]=sz*(s.format==='svg'&&['threshold','halftone','lines'].includes(s.method)?Math.sqrt(k):k);

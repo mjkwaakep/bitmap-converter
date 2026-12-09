@@ -26,7 +26,11 @@ button:disabled{opacity:.4;cursor:default}
 .hint{color:#888;font-size:12px;margin:6px 0}
 #status{margin-top:10px;color:#555;font-size:12px;min-height:1.4em}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--th,200px),1fr));gap:12px}
-.card{background:#fff;border:1px solid #e2e2e2;border-radius:6px;overflow:hidden;cursor:zoom-in}
+.card{position:relative;background:#fff;border:1px solid #e2e2e2;border-radius:6px;overflow:hidden;cursor:zoom-in}
+.card .rm{position:absolute;top:5px;right:5px;width:24px;height:24px;padding:0;border-radius:50%;border:none;background:rgba(0,0,0,.6);color:#fff;font-size:15px;line-height:24px;opacity:0;transition:opacity .15s}
+.card:hover .rm,.card .rm:focus{opacity:1}
+.card .rm:hover{background:#c0392b}
+@media (hover:none){.card .rm{opacity:1}}
 .card canvas{display:block;width:100%;height:auto;background:repeating-conic-gradient(#eee 0 25%,#fff 0 50%) 0 0/12px 12px}
 .card .nm{padding:5px 8px;font-size:11px;color:#666;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .empty{color:#999;text-align:center;margin-top:30vh}
@@ -55,7 +59,9 @@ button:disabled{opacity:.4;cursor:default}
     <label class="btn">폴더 선택<input id="dirIn" type="file" webkitdirectory multiple hidden></label>
     <label class="btn">파일 선택<input id="fileIn" type="file" multiple hidden></label>
   </div>
+  <div class="btns" style="margin-top:6px"><button id="clearAll" disabled>전부 비우기</button></div>
   <div class="hint" id="count">이미지 0개</div>
+  <div class="hint">폴더 선택은 목록을 그 폴더로 바꾸고, 파일 선택은 지금 목록에 더해요. 썸네일 오른쪽 위 ×로 한 장씩 뺄 수 있어요. 원본 파일은 지워지지 않아요.</div>
 
   <h2>방식</h2>
   <label class="row"><span>변환</span>
@@ -221,10 +227,18 @@ function buildGrid(){
     const out=document.createElement('canvas');out.width=c.width;out.height=c.height;
     card.append(out);const nm=document.createElement('div');nm.className='nm';nm.textContent=it.path;card.append(nm);
     card.onclick=()=>openModal(i);
+    const rm=document.createElement('button');rm.className='rm';rm.textContent='×';rm.title='목록에서 빼기';rm.setAttribute('aria-label',`${it.path} 빼기`);
+    rm.onclick=e=>{e.stopPropagation();removeItem(i);};card.append(rm);
     g.append(card);it.card=out;
   });
+  $('clearAll').disabled=!items.length;
   schedule();
 }
+function removeItem(i){const [it]=items.splice(i,1);if(it&&it.bmp.close)it.bmp.close();buildGrid();setStatus('');}
+$('clearAll').onclick=()=>{
+  if(!items.length||!confirm(`이미지 ${items.length}개를 목록에서 모두 뺄까요? (원본 파일은 그대로예요)`))return;
+  items.forEach(it=>it.bmp.close&&it.bmp.close());items=[];buildGrid();setStatus('');
+};
 
 /* ---------- core conversion ---------- */
 // returns Uint8Array of 0/1 (1 = ink) for given RGBA
